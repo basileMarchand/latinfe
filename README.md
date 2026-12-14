@@ -6,6 +6,12 @@ kernel is shared between case drivers. The stack uses JAX/JAXMAT, PETSc and MUMP
 The two MFront behaviours are independent implementations, not wrappers around
 the prototype's material updates.
 
+## Manuscript
+
+The [LaTeX source](paper/) builds with `bash paper/build.sh`. Download the PDF
+from the **Artifacts** section of a successful
+[Build manuscript PDF](https://github.com/basileMarchand/latinfe/actions/workflows/build-paper.yml) run.
+
 ## Automated M0 validation
 
 The workflow **M0 cross-validation** runs a two-entry matrix on Linux x86-64.

@@ -1,0 +1,14 @@
+\paragraph{Relation to polarization schemes.}
+The modified-modulus local solve in Eq.~\eqref{eq:condensation} has a precedent in the nonlinear polarization schemes of \citet{SchneiderWichtBoehlke2019}. \citet[Secs.~2.1--2.3]{WichtSchneiderBoehlke2021} apply Anderson to the damped Eyre--Milton iteration in periodic-cell FFT homogenisation, including examples with evolving inelastic states. The sign convention matters: their positive polarization \(P=\sigma+C^0\varepsilon\) corresponds to our local input \(b\) for \(C^0=\mathcal H\), not to \(q\). Their local reflection is \(Z(P)=P-2C^0\hat\varepsilon(P)\); ours is \(Z_n(b)=b-2\mathcal H\hat\varepsilon_n(b)\) with the previously committed state fixed at one increment.
+
+Let \(\varepsilon_{\mathrm{lin}}\) be the strain obtained from Eq.~\eqref{eq:global} with the same loads and \(q=0\). The structural reference operator gives
+\begin{equation}
+ \Gamma_{\mathcal H}=B_f K_{\mathcal H}^{-1}B_f^T\W,\quad
+ b=A(q)=2\mathcal H\varepsilon_{\mathrm{lin}}+Y_{\mathcal H}q,\quad
+ Y_{\mathcal H}=I-2\mathcal H\Gamma_{\mathcal H}.
+ \label{eq:polar-structural}
+\end{equation}
+Indeed, \(\varepsilon=\varepsilon_{\mathrm{lin}}-\Gamma_{\mathcal H}q\).
+From \(\Gamma_{\mathcal H}\mathcal H\Gamma_{\mathcal H}=\Gamma_{\mathcal H}\) it follows that \(Y_{\mathcal H}^2=I\). The unrelaxed one-step maps in the two coordinates are \(Z_n\circ A\) and \(A\circ Z_n\); they are conjugate by the affine, invertible \(A\), also after identical relaxation. In the periodic-cell formula of Wicht et al., the prescribed mean strain and periodic Green operator play the roles of the constrained structural reference strain and \(\Gamma_{\mathcal H}\), respectively. This correspondence is algebraic, for the same discrete operator and a well-defined local return; it does not identify the finite-element and FFT discretisations or their Anderson metrics and safeguards.
+
+For \(W>1\), Eq.~\eqref{eq:polar-structural} acts independently at each time, but the local reflection takes the full input history and a fixed window-entry state. Its output at step \(n\) uses trial states propagated from the earlier inputs of the same sweep; it is not a product of independent one-step returns. Anderson then sees one mixed iterate for the active history. The tests below separate this grouping from acceleration. We assess output-error budgets against a discrete Newton reference rather than identifying a local or global algorithmic residual with a trajectory error. We do not transfer the convergence assumptions of the polarization literature to softening GTN or to the history map.

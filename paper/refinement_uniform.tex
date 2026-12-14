@@ -1,0 +1,18 @@
+The meshes contain 1152, 2520 and 5760 HEXA8 elements (4045, 8631 and 18\,937 free displacement components). One fresh process per material and grid first warms both solvers, then runs three measured pairs, alternating solver order. The same logical CPU, one MPI rank and single-thread numerical libraries are used throughout. The physical entry state and numerical factors are reset each time; constitutive JIT closures are kept resident, including the Perzyna mixed return. No new XLA compilation was logged within the measured runs. All configurations ran under Docker on Debian 13/WSL2 (Intel Core Ultra 7 258V, logical CPU 0; CPU affinity, not core reservation). The fixed mesh and loading hashes match the archived inputs. Exact repeatability of each solver's recorded field digest was checked within each case; the 12 stored field files were verified independently against the run digests. Warm wall time excludes setup of the mesh, output and cold passes. The timing pairs also pass the same-grid trajectory checks; this does not establish material validation or mesh convergence. The archived baseline for the separate window-length campaigns is not replaced by these runs.
+
+\begin{table}[!htbp]\centering
+\caption{Same-infrastructure warm timing; each entry is the median [minimum, maximum] of three runs (or of three within-pair ratios). The ranges are descriptive, not confidence intervals.}
+\label{tab:uniform-refinement}
+\begin{tabular}{llrrr}\toprule
+Material & Grid & Newton (s) & LATIN W1 (s) & Newton/LATIN\\\midrule
+J2--Perzyna & M0 & 15.0 [14.9, 24.5] & 12.0 [11.7, 13.5] & 1.27 [1.25, 1.81]\\
+ & M1 & 76.8 [71.8, 78.8] & 40.4 [36.0, 40.5] & 1.95 [1.90, 1.99]\\
+ & M2 & 329.6 [322.0, 330.1] & 156.9 [155.0, 159.8] & 2.07 [2.05, 2.13]\\
+\midrule
+GTN & M0 & 65.0 [61.9, 65.1] & 57.1 [51.1, 57.6] & 1.14 [1.13, 1.21]\\
+ & M1 & 194.7 [194.3, 198.2] & 142.0 [139.3, 142.6] & 1.40 [1.36, 1.40]\\
+ & M2 & 400.3 [399.2, 404.9] & 208.9 [208.4, 211.1] & 1.92 [1.89, 1.94]\\
+\bottomrule
+\end{tabular}
+\end{table}
+For the 18 measured pairs, the largest relative force and torque differences were \(4.90\times10^{-8}\) and \(5.43\times10^{-8}\). The largest absolute notch-mean strain difference was \(3.29\times10^{-9}\); the largest absolute GTN field porosity difference and relative Perzyna dissipation difference were \(3.82\times10^{-9}\) and \(5.19\times10^{-10}\), respectively. Warm timings, peak and entry RSS, PETSc events and per-pair trajectory discrepancies are included in the companion data. Both solvers share resident compiled kernels and allocator caches in a given process, so the recorded process RSS is not an isolated solver footprint.

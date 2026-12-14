@@ -1,0 +1,465 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=24mm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{listings,xcolor}
+\ifdefined\pdfmapfile
+  \pdfmapfile{+cm.map}
+  \pdfmapfile{+lm.map}
+\fi
+\lstdefinestyle{solver}{language=Python,basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\bfseries\color{blue!45!black},stringstyle=\color{teal!55!black},
+  columns=fullflexible,keepspaces=true,showstringspaces=false,frame=single,
+  rulecolor=\color{black!22},backgroundcolor=\color{black!3},
+  xleftmargin=4pt,xrightmargin=4pt,aboveskip=4pt,belowskip=0pt}
+\usepackage[round,authoryear]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}
+\usepackage{url}
+\renewcommand{\topfraction}{.88}
+\renewcommand{\bottomfraction}{.72}
+\renewcommand{\textfraction}{.10}
+\renewcommand{\floatpagefraction}{.68}
+\setcounter{topnumber}{3}
+
+\newcommand{\R}{\mathbb R}
+\newcommand{\latin}{LATIN}
+\newcommand{\AAfive}{\text{AA}(5)}
+\newcommand{\norm}[1]{\left\lVert#1\right\rVert}
+\newcommand{\W}{w_{\mathrm G}}
+\DeclareMathOperator{\dev}{dev}
+\DeclareMathOperator{\tr}{tr}
+\title{Anderson acceleration and time-window length in full-order LATIN finite element simulations of inelastic solids}
+\author{Basile Marchand\\[3pt]{\normalsize\itshape RER B, between two stops}}
+\hypersetup{pdftitle={Anderson acceleration and time-window length in full-order LATIN finite element simulations of inelastic solids},pdfauthor={Basile Marchand},pdfsubject={Full-order LATIN finite element simulations}}
+\date{}
+\begin{document}
+\maketitle
+\begingroup
+\setlength{\fboxsep}{10pt}
+\noindent\colorbox{blue!4}{\begin{minipage}{\dimexpr\linewidth-2\fboxsep\relax}
+\small
+\setlength{\parskip}{5pt}
+\textbf{Research purpose and use of generative AI.} I undertook this study to explore two questions. First, what can modern computational tools such as JAX and JAXMAT bring to the implementation and study of established numerical methods such as LATIN? I investigated this question through a full-order finite element implementation for inelastic solids, using it to examine how Anderson acceleration and time-window length affect the work required to reach a prescribed trajectory accuracy.
+
+Second, how does directing AI tools throughout a numerical study change the practice of research itself? To explore this question, I deliberately used Dot and Astra 6.2 under my direction to develop code, run numerical experiments, analyse results and draft the manuscript. I framed the questions, requested additional checks and decided which conclusions the evidence supported. I take responsibility for the manuscript. The way this study was conducted and written is itself an exploratory case study of AI in computational mechanics research.
+\end{minipage}}
+\endgroup
+\par\medskip
+\begin{abstract}
+Anderson acceleration and time-window length alter different parts of the cost of the full-order Large Time Increment (LATIN) method. On an axial three-dimensional Gurson--Tvergaard--Needleman (GTN) test with one increment per window, depth-five Anderson acceleration reduced the mixed fixed-point sweep count from 5914 to 1086. On the notched cylinder under phase-shifted tension--torsion, at fixed Anderson depth and stopping settings, grouping 48 increments reduced the GTN sweep count from 1598 to 118, but increased active right-hand sides from 1598 to 5664 and constitutive-stage time from 51 to 194 s. In a separate tolerance sweep, the fastest tested settings satisfying all four tight trajectory-error limits took 34.3 s with one-step windows and 191.9 s with the full-history window. The constitutive stage accounted for about 87\% of the additional wall time at the common strict merit tolerance in both campaigns. A comparison with strengthened Newton illustrates a distinct trade-off: on the finest GTN grid, one-step LATIN spent more time locally but much less in numerical factorisation, which outweighed the local penalty on the tested machine. Thus, sweep counts alone are insufficient to assess time-window length.
+\end{abstract}
+\noindent\textbf{Keywords:} inelasticity, time windowing, fixed-point acceleration, finite elements, constitutive integration.
+
+\section{Introduction}
+\label{sec:intro}
+Implicit inelastic finite-element analysis must satisfy two requirements at every increment: global equilibrium with a compatible displacement field, and a local material update consistent with the previously committed internal state. The two solvers considered here enforce these requirements in different orders.
+
+\paragraph{Incremental Newton.}
+At the current time step, each trial displacement determines a strain field. The material law is integrated from the committed state, and the resulting stresses give the equilibrium residual. A tangent solve updates the displacement; the tangent may be refreshed or reused. The solver advances to the next time step only after the current residual has converged and the new state has been committed \citep{SimoTaylor1985}.
+
+\paragraph{LATIN.}
+The Large Time Increment method alternates between a globally admissible field (equilibrium and compatibility) and a locally admissible field (the constitutive law) \citep{BoisseBussyLadeveze1990,Ladeveze1999}. Search directions link the two stages and, in the formulation studied here, make the global operator constant. Each sweep of a time window solves for its global fields, then revisits the constitutive history in time order from the same window-entry state. We commit that history only when both stages agree to tolerance. A one-step window removes grouping, but it does not turn the mixed iteration into Newton: it retains the alternating stages and fixed search operator. Anderson accelerates the \emph{outer} iteration on the mixed stress--strain field, without extrapolating internal variables.
+
+\paragraph{Why bound the window length?}
+The practical motivation is to limit the memory tied to replay, not to assume that advancing several steps at once is faster. An all-history iteration keeps fields for the trajectory being iterated; partitioning this trajectory permits the solver to retain only the active window and the already committed entry state. At fixed spatial discretisation and Anderson depth, the working arrays for these iterations then depend on the maximum window length, not on the total number of increments. This property applies to long calculations only if committed output fields are streamed or selectively retained. The one-step limit is the smallest such window; a longer one trades a larger resident history for the ability to refine several instants together.
+
+\subsection{Related work and the question addressed}
+\citet{CognardLadeveze1993} treated cyclic viscoplastic histories using LATIN over the entire history. A subdivision used to discretise time does not by itself restrict the interval of the nonlinear iteration; see \citet{LadevezePerego2000} for time discretisation. An explicit precedent for sequential multi-step windows is the semi-incremental fatigue scheme of \citet{AlameddinEtAl2020}, which solves consecutive complete cycles in a reduced-order LATIN framework. Here we retain full-order fields, vary the number of increments per window and hold the physical time grid fixed. We do not claim priority for this use of windows. Early-stopped LATIN can provide a candidate trajectory before convergence, a capability already exploited for variable-fidelity optimisation \citep{Nachar2020}. The question here is whether grouping steps improves the cost of reproducing specified trajectory observables in a full-order calculation. Grouping requires a constitutive replay whenever the mixed iterate changes, whereas operator reuse and acceleration are already available with one-step windows.
+
+A close antecedent is the polarization fixed point for nonlinear FFT-based homogenisation: \citet{SchneiderWichtBoehlke2019} treat its modified local update in inelasticity, and \citet{WichtSchneiderBoehlke2021} accelerate the polarization iterate with Anderson. Neither Anderson nor the modified local return is new here. Section~\ref{sec:mixed} relates their positive polarization and reference Green operator to our incoming local field and constrained finite-element operator. It also distinguishes a one-increment comparison from an iteration on the mixed history with causal internal-state replay.
+
+Earlier LATIN work includes kinetic fatigue damage \citep{BhattacharyyaEtAl2019}. That Lemaitre-type model is distinct from the Gurson--Tvergaard--Needleman porous plasticity law used here. We have not identified a documented application of LATIN to the specific local GTN law studied here; this is not a priority claim.
+
+\subsection{Contributions}
+We assess two independently controllable changes to a finite-element LATIN formulation: type-II Anderson acceleration \citep{WalkerNi2011,FangSaad2009} on the mixed field, and grouping of constitutive increments into one outer iterate. The first is tested at fixed window length; the second is tested at fixed Anderson depth against both the one-step limit and an unsplit-history control. We count the work attempted, including rejected candidates, and report global right-hand sides, local replay, elapsed time and peak resident memory separately. A strengthened incremental Newton solver gives a practical comparator assessed against discrete trajectory-error budgets, and two independent \texttt{code\_aster} checks address errors shared by the two solvers. Automatic differentiation supports the constitutive tangent \citep{Latyshev2025}, but is not the subject of the comparison.
+
+The accompanying reproducibility package is designed as a reusable benchmark for full-order LATIN. It pairs the LATIN and strengthened Newton solvers with shared constitutive laws, mesh generation, loading histories and trajectory-error criteria. The planned public release will allow readers to vary window length, acceleration and stopping settings while retaining the same comparison protocol.
+
+\noindent\textbf{Outline.} Section~\ref{sec:model} defines the common discrete problem and constitutive maps. Section~\ref{sec:solvers} gives the mixed LATIN algorithm, its Anderson update and the incremental comparator. Section~\ref{sec:protocol} first verifies material-point and structural computations, then reports the axial and combined-load applications. Section~\ref{sec:conclusion} summarises what can be inferred from these experiments.
+
+\section{Formulation of the discrete inelastic problem}
+\label{sec:model}
+\subsection{Equilibrium and material update}
+We consider quasistatic, infinitesimal-strain mechanics, trilinear hexahedra, and tensor-product \(2^3\) Gauss quadrature. Symmetric tensors are represented in Mandel notation. Let \(u_n=u_{D,n}+u_{f,n}\) denote the prescribed and free parts of displacement, \(B\) the strain operator, \(B_f\) its free columns, and \(\W\) the diagonal volume-weight matrix expanded over stress components. The same constitutive discretisation \(\mathcal M\) is used by both global methods:
+\begin{equation}
+ \varepsilon_n=Bu_n,\qquad
+ (\sigma_n,z_n)=\mathcal M(\varepsilon_n,z_{n-1},\Delta t_n),\qquad
+ R_n=B_f^T\W\sigma_n-F_{{\rm ext},f,n}=0 .
+ \label{eq:discrete}
+\end{equation}
+Essential boundary data are eliminated on the free subspace. A trial root of the material equations is only a numerical guess; it does not change \(z_{n-1}\), which is the material state entering the increment.
+
+\subsection{J2--Perzyna viscoplasticity}
+With deviatoric stress \(s=\dev\sigma\), equivalent stress \(\sigma_{\mathrm{eq}}=\sqrt{3/2}\norm{s}\), and isotropic hardening \(Y=Y_0+Hp\), the overstress model \citep{Perzyna1966} is
+\begin{equation}
+ \dot p=\dot p_0\left\langle \frac{\sigma_{\rm eq}-Y}{\sigma_0}\right\rangle_+^m,
+ \qquad
+ \dot\varepsilon^{p}=\dot p\,\frac{3s}{2\sigma_{\rm eq}},\qquad
+ \sigma=C(\varepsilon-\varepsilon^p).
+\end{equation}
+The backward-Euler radial return is governed by
+\begin{equation}
+ \Delta p=\Delta t\,\dot p_0
+ \left\langle\frac{f_{\rm tr}-(3G+H)\Delta p}{\sigma_0}\right\rangle_+^m,
+ \qquad f_{\rm tr}=\sigma_{{\rm eq},\rm tr}-Y_0-Hp_{n-1}.
+ \label{eq:perzyna}
+\end{equation}
+We use \(m=2\), for which the active branch admits a closed, well-scaled scalar expression. The material-point implementation underlying the main benchmark therefore does not require iterative plastic correction for this law.
+
+\subsection{Gurson--Tvergaard--Needleman plasticity}
+The associated porous plasticity model \citep{Gurson1977,TvergaardNeedleman1984} couples porosity \(f\), accumulated matrix plastic strain \(p_m\), and mean stress \(\sigma_m=\tr(\sigma)/3\) (positive in tension):
+\begin{equation}
+ \Phi=\left(\frac{\sigma_{\rm eq}}{Y_0+Hp_m}\right)^2+
+ 2q_1 f^*\cosh\!\left(\frac{3q_2\sigma_m}{2(Y_0+Hp_m)}\right)
+ -1-q_3(f^*)^2 .
+ \label{eq:gtn}
+\end{equation}
+The effective porosity equals \(f\) up to \(f_c\) and increases affinely from \(f_c\) to \(1/q_1\) between \(f_c\) and \(f_f\), with \(q_3=q_1^2\). The implicit active return couples stress, \(\Delta\lambda\), \(\Delta p_m\), and porosity:
+\begin{align}
+ \Delta\varepsilon^p&=\Delta\lambda\,\partial_\sigma\Phi,\quad \Phi=0,\quad\Delta\lambda\ge0,\\
+ (1-f)(Y_0+Hp_m)\Delta p_m&=\sigma:\Delta\varepsilon^p,\\
+ f-f_{\rm old}&=(1-f)\tr(\Delta\varepsilon^p)+f_N
+ \left[\mathcal N\!\left(\frac{p_m-e_N}{s_N}\right)-
+      \mathcal N\!\left(\frac{p_{m,{\rm old}}-e_N}{s_N}\right)\right].
+\end{align}
+Here \(\mathcal N\) is the standard normal cumulative distribution. The main implementation solves for two stress invariants and three scalar internal quantities. The algorithmic tangent is obtained by implicitly differentiating the converged return, not the iteration history. No shear-specific damage term \citep{NahshonHutchinson2008}, material deletion, or spatial regularisation is used. Torsion tests the numerical solver for the fixed model; it does not validate predictions of low-triaxiality rupture.
+
+\section{Windowed LATIN algorithm and implementation}
+\label{sec:solvers}
+\subsection{Mixed formulation and causal replay}\label{sec:mixed}
+Global admissibility means satisfying the compatibility and equilibrium equations in Eq.~\eqref{eq:discrete}; local admissibility means belonging to the graph of \(\mathcal M\). Use the same positive-definite search operator \(\mathcal H\) for the two directions and define the window field \(q=\sigma-\mathcal H\varepsilon\). Given \(q\), the global solve is linear at each window time,
+\begin{equation}
+ K_{\mathcal H}u_f=F_{{\rm ext},f}-B_f^T\W(q+\mathcal H Bu_D),\qquad
+ K_{\mathcal H}=B_f^T\W\mathcal H B_f.
+ \label{eq:global}
+\end{equation}
+The local direction imposes \(\hat\sigma+\mathcal H\hat\varepsilon=b=\sigma+\mathcal H\varepsilon\). Since \(\hat\varepsilon=C^{-1}\hat\sigma+\hat\varepsilon^p\), the elastic part can be condensed:
+\begin{equation}
+ C_+=(C^{-1}+\mathcal H^{-1})^{-1},\qquad
+ \hat\sigma=C_+(\mathcal H^{-1}b-\hat\varepsilon^p),\qquad
+ \hat\varepsilon=\mathcal H^{-1}(b-\hat\sigma).
+ \label{eq:condensation}
+\end{equation}
+Thus the search-direction intersection is evaluated by an effective-modulus material update, without an additional Newton solve for the strain. We use \(\mathcal H=3K P_{\rm vol}+G P_{\rm dev}\), where \(K,G\) are the physical bulk and shear moduli. The base fixed point is \(g(q)=q+\omega(\hat\sigma-\mathcal H\hat\varepsilon-q)\) with \(\omega=0.60\).
+
+A sweep consists of one global stage over every step of the current window and one local replay. Each replay starts from the same committed entry state. At a given Gauss point it visits the times in order, updating the trial history causally, while different Gauss points are independent. JAX vectorisation is across Gauss points and the time recurrence uses a scan; it is not time parallelism. When the window converges, its final state is committed and provides the entry to the next window. The maximum length \(W\) counts active-window time steps; the last window at a boundary may be shorter. \(W=1\) is incremental in time: each step converges and commits its physical state before the next. An incremental view of LATIN has already been presented by \citet{GivoliBharaliSluys2017}, who also extended it to nonlinear wave propagation. The term here describes the one-step limit of our own mixed iteration; it does not assert formula-by-formula equivalence with their scheme. It is not incremental Newton: it still iterates the mixed map \(g_n(q)-q=0\) using the search-direction operator in Eq.~\eqref{eq:global}; Newton instead solves the displacement equilibrium residual using an algorithmic tangent, which may be reused. With a converged, admissible state both target the same discrete equations. The one-step mixed iteration is therefore the control that removes multi-step replay while retaining the LATIN iteration and, when enabled, Anderson.
+
+For \(N_G\) Gauss points, \(N_u\) total displacement components, \(N_f\) free components, maximum window length \(W\) and Anderson depth \(m\), the stored history scales as \(O(W N_u+(1+m)W N_G)\). To assign coefficients, count selected persistent float64 arrays of the reference implementation:
+\begin{equation*}
+ \begin{aligned}
+ M_{\mathrm{hist}} &=8\left\{n_z N_G
+ +W\left[N_u+N_f+(31+n_z+6a_m)N_G\right]\right\}\ {\rm bytes},\\
+ a_m &=\begin{cases}0&m=0,\\3(m+1)&m>0.\end{cases}
+ \end{aligned}
+\end{equation*}
+The five six-component histories are \(q,\varepsilon,\sigma,\hat\varepsilon,\hat\sigma\); one scalar per point and step records the local return residual. The material state has \(n_z=7\) for Perzyna (six plastic-strain components and \(p\)), and \(n_z=8\) for GTN (six plastic-strain components, \(p_m\), and \(f\)). We count one window-entry state, the trial state history, one displacement history and one free right-hand-side history. At full Anderson capacity the implementation retains \(m+1\) entries, each with a base update, an unweighted residual and a weighted residual. This is an array inventory, not an exact peak or a rigorous lower bound on RSS: it excludes temporary copies, Anderson workspaces, GTN root caches and padding, sparse factors, JAX buffers, mesh and output archives. Figure~\ref{fig:memory-model} plots this deliberately limited model. With AA(5) and \(W=48\), it counts roughly 500 MiB on M0 and 2.4 GiB on M2, for either law. The extra GTN state component has a small direct storage cost under this model; distinct runtime workspaces can still produce different measured peaks.
+
+Figure~\ref{fig:windows} tracks the distinction between the states committed at window boundaries and the tentative states revisited during a sweep.
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.98\linewidth]{figures/latin_time_windows.pdf}
+\caption{Causal LATIN replay and state transfer. The fixed entry state is used at every sweep on the same window. Under the shortened-window policy the actual length may differ from the prescribed maximum; the number of active global right-hand sides is the sum of the actual lengths over all sweeps.}
+\label{fig:windows}
+\end{figure}
+
+\input{polarization_position.tex}
+
+\subsection{Anderson acceleration and safeguards}
+Anderson acceleration uses recent evaluations of \(g\) to extrapolate an iterate whose fixed-point residual is smaller. Put \(r_k=g(q_k)-q_k\). Here \emph{type II} means that the mixing coefficients are chosen by projecting the current residual onto recent residual differences in least squares; the same coefficients then mix recent \emph{base updates}. In the multisecant interpretation this approximates an inverse residual Jacobian, whereas type I builds an approximation of the residual Jacobian itself \citep{WalkerNi2011,FangSaad2009}. No material Jacobian is formed by this outer accelerator. With \(m_k\le 5\), let
+\(\Delta R=[r_{i+1}-r_i]_{i=k-m_k}^{k-1}\) and
+\(\Delta G=[g(q_{i+1})-g(q_i)]_{i=k-m_k}^{k-1}\).
+We minimise a regularised version of \(\norm{r_k-\Delta R\gamma}^2\), with
+\(\norm{x}^2=\sum_{n,g}w_g\,x_{ng}^T\mathcal H^{-1}x_{ng}\),
+and propose \(q_{\rm AA}=g(q_k)-\Delta G\gamma\). In the absence of usable history the method takes the relaxed base step \(g(q_k)\).
+The normal equations use \(D=\Delta R/s\) and \(r_k/s\) in the weighted coordinates, where \(s\) is the largest weighted norm of a residual-difference column. The diagonal ridge on \(D^TD\) is \(10^{-10}\). An unusable scale or an extrapolation larger than thirty times the base residual norm resets the Anderson history rather than applying the candidate. An accelerated trial is rejected if its local return is inadmissible or if its merit increases above \(1.15\) times the previous value. The algorithm then restores the base iterate and saved material numerical guesses and clears the Anderson history. Only the mixed iterate is extrapolated; internal variables are always recomputed. Anderson is also reset at each new window. When disabled (\(\mathrm{AA}(0)\)), the same base iteration and convergence tests are used.
+
+Figure~\ref{fig:anderson} separates proposal, verification and state commitment.
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.98\linewidth]{figures/latin_safeguarded_anderson.pdf}
+\caption{Safeguarded type-II Anderson acceleration for the mixed iterate. The extrapolated candidate is tested on its evaluated LATIN sweep; rejection restores the relaxed fallback and its saved numerical guesses. The physical entry state is not mixed. Acceptance of an accelerated candidate is not yet a convergence decision.}
+\label{fig:anderson}
+\end{figure}
+
+With the displacement-driven benchmarks and zero applied nodal forces, put \(f_n=B^T\W\hat\sigma_n\). Subscripts \(f,D\) denote free and prescribed degrees of freedom in the grip coordinate basis. The implemented merit is
+\begin{align}
+ \eta_{\rm eq}&=\max_n
+  \frac{\norm{(f_n)_f}_2}{\max(1\,\mathrm{N},\norm{(f_n)_D}_2)},\\
+ \eta_{\rm gap}&=\frac{1}{Y_0}\max_{n,g}
+  \left\{E\norm{\hat\varepsilon_{ng}-\varepsilon_{ng}}_2,
+                  \norm{\hat\sigma_{ng}-\sigma_{ng}}_2\right\},\qquad
+ \eta=\max(\eta_{\rm eq},\eta_{\rm gap}).
+ \label{eq:merit}
+\end{align}
+The force floor prevents division by a vanishing reaction. Convergence requires the selected threshold on \(\eta\), finite local quantities and a maximum reported local return residual no greater than \(2\times10^{-9}\). These numerical tolerances do not give a common trajectory-error measure.
+
+\subsection{Incremental comparator and common elastic predictor}
+Reference Newton forms \(K_n=B_f^T\W C_{\rm alg}B_f\) from a consistent tangent, performs a residual-decreasing line search, and commits only at convergence. The timed strengthened variant can carry a numerical factorisation into the next increment and refreshes it when an accepted correction leaves more than \(0.45\) of the preceding residual norm, backtracks, or reaches four uses of the lagged factor; a failed step with a stale tangent is retried using a fresh tangent. A fixed sparse graph reuses symbolic analysis without silently reusing outdated numerical factors. On GTN, active Gauss points are compacted in buckets and the previous accepted global trial root can initialise the next return. The old physical state is unchanged during a trial. The LATIN local stage similarly filters full elastic point histories and can warm-start the active mixed returns.
+
+Both algorithms can exploit a frozen-state elastic predictor. For proportional loading with one scalar load parameter and convex admissible stress domain at fixed state, testing the extrema suffices for a candidate elastic group. For two imposed controls, independent unit solutions give \(\sigma=\sigma_0(z)+d\Sigma_d+\theta\Sigma_\theta\); every actual pair \((d_n,\theta_n)\) is checked until the first inadmissible point. This is an exact shortcut on the discrete grid for the frozen-state predictor, not evidence of elastic motion between grid points. No step was skipped in the baseline combined-load comparison.
+
+\subsection{Implementation and side-by-side algorithms}
+\label{sec:tooling}
+The local kernels use JAX 0.12.1 in 64-bit mode on CPU. For Perzyna, the study-specific radial update uses JAXMAT 0.1 for the isotropic elasticity, symmetric tensors, internal-state representation and von Mises surface. The porous return is a separate, custom JAX implementation, not a GTN model supplied by JAXMAT. The Perzyna algorithmic tangent is obtained with forward-mode automatic differentiation of the discrete update. For GTN, writing the converged return as \(r(x,\varepsilon,z_{\rm entry})=0\), the Jacobian-vector product uses \((\partial_x r)\,\delta x=-(\partial_\varepsilon r)\,\delta\varepsilon\) at fixed entry state, rather than differentiating through the local Newton iterations.
+
+The Gauss-point kernels are compiled with \texttt{jit}. In the LATIN replay, \texttt{vmap} batches independent quadrature-point histories and \texttt{lax.scan} advances sequentially through the increments at each point. Thus the batching is in space, not in time. Where the GTN routines compact active points, bucketed shapes reduce the number of compiled array sizes, and padding may still add work. The assembled global sparse systems use PETSc 3.22.5 and MUMPS 5.7.3. Newton updates numerical factors as required and reuses a fixed sparsity pattern; LATIN reuses the factors of \(K_{\mathcal H}\) with a block of right-hand sides. Both also use the shared elastic predictor outside the active loops. No GPU or distributed performance is assessed here.
+
+Figure~\ref{fig:algorithms} gives the two active algorithms at the same level of detail. A carried factor or root is a numerical object. Neither changes the physical entry state used in material trials. Incremental factorisations, local returns and searches must be counted even when fast reuse is enabled; on the LATIN side, every sweep contributes as many active right-hand sides as there are increments in the window, including rejected trials.
+
+\begin{figure}[!htbp]
+\centering
+\begin{minipage}[t]{.484\linewidth}
+\raggedright\small\textbf{A. Strengthened incremental Newton}
+\lstinputlisting[style=solver]{scripts/algorithms/strengthened_newton.py}
+\end{minipage}\hfill
+\begin{minipage}[t]{.484\linewidth}
+\raggedright\small\textbf{B. Windowed LATIN with Anderson}
+\lstinputlisting[style=solver]{scripts/algorithms/windowed_latin.py}
+\end{minipage}
+\caption{Pseudocode for the active solver loops. The frozen-state elastic shortcut is outside both loops. \texttt{material} and \texttt{replay} integrate from the fixed physical entry state; for GTN they may compact active points and reuse numerical roots with cold fallback. \texttt{reject} checks pending extrapolations for local admissibility and, if enabled, merit growth relative to the preceding accepted sweep. With no Anderson history, \texttt{propose} returns only the relaxed base step. Rejected trials count as work in both solvers.}
+\label{fig:algorithms}
+\end{figure}
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.98\linewidth]{figures/window_memory_model.pdf}
+\caption{Theoretical float64 storage of selected window arrays for the three cylinder meshes. Dashed: no Anderson history. Solid: full depth-five history. Both laws share the ordinate. The estimates are not process RSS and exclude sparse factors, runtime buffers and temporaries.}
+\label{fig:memory-model}
+\end{figure}
+
+\section{Verification and numerical applications}
+\label{sec:protocol}
+
+We first check both constitutive models and structural trajectories with independent \texttt{code\_aster} runs. The applications that follow then interrogate computational cost, with no change in the common discrete problem within a solver comparison.
+
+\subsection{Independent verification with \texttt{code\_aster}}
+We solve two notched-cylinder cases with \texttt{code\_aster} 18.1.17 and independently written TFEL/MFront~5.1.0 material routines \citep{HelferEtAl2015}. Both checks use the archived 1152-HEXA8 mesh, quadrature and prescribed time grid. All 9216 integration points are matched by spatial coordinates and weights. The MFront routines solve the constitutive equations in tensor form by backward Euler rather than sharing the JAX return kernels. These are checks of the discrete equations, not of physical material validity or relative solver performance.
+
+\paragraph{J2--Perzyna: cyclic axial loading.}
+The \texttt{code\_aster} run uses the 84 physical increments of the three-cycle axial test. Its coupled elastic-strain and viscoplastic-strain update implements the positive overstress and linear hardening in Eq.~\eqref{eq:perzyna}. Table~\ref{tab:verification} gives all-time and per-cycle discrepancies against the archived converged Newton trajectory. Compared with the archived LATIN trajectory, the maximum reaction and Gauss-point \(p\) discrepancies are \(1.08\times10^{-3}\) N and \(5.40\times10^{-10}\), respectively.
+
+\paragraph{GTN: phase-shifted tension--torsion.}
+We reproduce the 48 increments of the combined-path M0 case. On each grip, the circumferential component is imposed by a linear constraint in Cartesian degrees of freedom, with radial displacements free. The local MFront update solves for the six elastic-strain increments, the plastic multiplier, the matrix strain and the porosity increment simultaneously. It uses the same Gaussian nucleation and effective porosity after coalescence as Eq.~\eqref{eq:gtn} and the equations that follow it. The comparison uses a small-strain MFront behaviour rather than the native finite-strain GTN implementation. The peak Gauss-point porosity is \(0.08188\), above \(f_c=0.05\), so the comparison exercises the coalescence branch. Force, torque, mean notch strain and full-field porosity satisfy the four tight limits of Table~\ref{tab:budgets} relative to both the archived Newton reference and LATIN W1--AA(5). Against LATIN the maximum force and torque deviations are \(9.98\times10^{-4}\) N and \(3.59\times10^{-3}\) N\,mm, and the maximum full-field porosity deviation is \(2.39\times10^{-9}\).
+
+\begin{table}[htbp]\centering
+\caption{Maximum discrepancies in the two independent \texttt{code\_aster} checks against the respective archived Newton trajectories. Field discrepancies are maxima over integration points and all reported times; the notch mean and the cycle dissipation use the same spatial and temporal aggregation in both codes.}
+\label{tab:verification}
+\begin{tabular}{lll}\toprule
+\texttt{code\_aster} case & Quantity & Discrepancy\\\midrule
+J2--Perzyna, axial & Axial force & \(8.75\times10^{-6}\) N\\
+ & Gauss-point equivalent strain & \(7.12\times10^{-12}\) \\
+ & Gauss-point von Mises stress & \(2.67\times10^{-6}\) MPa\\
+ & Per-cycle dissipation & \(7.35\times10^{-10}\) J\\
+\midrule
+GTN, combined & Axial force & \(7.20\times10^{-7}\) N\\
+ & Torque & \(4.23\times10^{-6}\) N\,mm\\
+ & Notch mean matrix strain & \(8.61\times10^{-13}\) \\
+ & Gauss-point matrix strain & \(5.29\times10^{-12}\) \\
+ & Gauss-point porosity & \(1.92\times10^{-12}\) \\
+ & Gauss-point von Mises stress & \(1.72\times10^{-7}\) MPa\\
+\bottomrule\end{tabular}
+\end{table}
+
+\subsection{Common benchmark and comparison protocol}
+The cylinder has length \(60\) mm, outer diameter \(16\) mm, and a circumferential cosine groove of width \(10\) mm and root diameter \(11\) mm. The baseline full three-dimensional grid has 1152 HEXA8 elements, 1425 nodes, and 9216 Gauss points. Axial campaigns impose axial end displacements, leave lateral contraction free, and remove rigid motion by three transverse pins. Perzyna is loaded over 84 increments of \(0.1\) s (three cycles to \(0.64\) mm, with ramp, hold, unload and hold). The axial GTN history has 115 increments and includes load, unload, reload and a new maximum of \(0.64\) mm, giving coalescence without full rupture. Material parameters are given in Appendix~\ref{app:params}.
+
+Figure~\ref{fig:mesh} records the resulting geometry and the three HEXA8 discretisations used in the refinement experiment.
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.98\linewidth]{figures/geometry_mesh.pdf}
+\caption{Notched cylinder geometry and the three HEXA8 meshes. The cosine groove is centred at the axial mid-plane. M0, M1 and M2 contain 1,152, 2,520 and 5,760 elements, respectively. For each mesh, the meridional section is at \(z=0\) and the throat section at \(x=30\) mm; the inset shows the M0 exterior mesh.}
+\label{fig:mesh}
+\end{figure}
+
+\paragraph{Combined-load path.}
+For combined loading, the end facets have free radial displacements and a prescribed circumferential component \(u_\theta=r\theta\) at the right and zero at the left. Axis nodes on both end facets have both transverse components fixed. Axial displacement is zero at the left and \(d\) at the right. Prescribed modal reactions from virtual work give the axial force and torque, the latter checked against \(\sum(yF_z-zF_y)\) on the loaded end in a Cartesian basis. For 48 steps of \(0.1\) s with \(\phi=2\pi t/(4.8\,{\rm s})\),
+\begin{equation}
+ d(t)=0.52\,\tfrac12(1-\cos\phi)\;\mathrm{mm},\qquad
+ \theta(t)=0.055\sin\phi\;\mathrm{rad}.
+\end{equation}
+This is imposed infinitesimal kinematics, not a finite-rotation test. The axial and combined campaigns also differ in grips, loading amplitudes and trajectory length, so their difference is not a controlled estimate of the effect of phase shift alone.
+
+\paragraph{Trajectory errors.}
+For a global scalar \(Q\), with nonzero peak of the reference, use
+\begin{equation}
+ e_Q=\frac{\max_n |Q_n-Q_n^\star|}{\max_n |Q_n^\star|}.
+ \label{eq:metric}
+\end{equation}
+A zero reference requires an absolute bound rather than division by zero. The internal-strain error is the absolute maximum in time of a volume-weighted average in a fixed notch region (352 Gauss points on the baseline grid). For GTN we also use the maximum absolute difference in \(f\) over all Gauss points and times. For Perzyna, the cumulative discrete dissipation uses \(\sum_n\int_\Omega(\sigma_{{\rm eq},n}-Hp_n)\Delta p_n\,d\Omega\); the axial comparison also checks dissipation by cycle. The axial reference uses freshly updated consistent tangents and relative residual tolerance \(2\times10^{-12}\), checked against \(2\times10^{-11}\); combined loading uses \(2\times10^{-11}\). The budget describes the error relative to a discrete solution, not space/time truncation or model-form error.
+
+\begin{table}[htbp]\centering
+\caption{Trajectory budgets used to select the fastest measured admissible setting. For combined loading the force budget also applies to torque; cumulative dissipation is used for Perzyna.}
+\label{tab:budgets}
+\begin{tabular}{lcc}\toprule
+Tier & Global outputs (relative) & Internal fields (absolute)\\\midrule
+Exploratory & \(5\times10^{-3}\) & \(5\times10^{-4}\)\\
+Technical & \(10^{-3}\) & \(5\times10^{-5}\)\\
+Tight & \(10^{-4}\) & \(5\times10^{-6}\)\\\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Work and timing.}
+The active LATIN count is \(N_{\rm RHS}=\sum_w n_w k_w\), where \(n_w\) is the actual window length and \(k_w\) the sweep count, including rejected proposals. This count excludes auxiliary elastic-predictor solves. A batched solve still has one right-hand side per step, and the count does not measure exactly how many point returns use a nonlinear branch. Report time separately from the work counts and distinguish symbolic analysis, numerical factorisation and solves \citep{Amestoy2001}. The CPU tests use one rank and record fixed CPU affinity per run; the spatial refinement study uses the same logical CPU for all six configurations; implementation versions are given in Section~\ref{sec:tooling}. Cold passes can include compilation and warm timings exclude export. Compare only within a campaign and law; recorded min--max ranges are descriptive, not confidence intervals. The number of warm repetitions is stated where timing rankings are discussed.
+
+\subsection{Separating Anderson acceleration from time windowing}
+\paragraph{Anderson at fixed window length.}
+On the three-dimensional axial GTN benchmark at \(W=1\), switching from \(\mathrm{AA}(0)\) to \(\mathrm{AA}(5)\) reduced the sweep count from 5914 to 1086 with the same local kernel, input history and stopping tolerances. The initial-pass times (212.59 and 78.33 s) include first-pass effects. The sweep counts isolate the accelerated variant without attributing its effect to longer windows or a different material implementation. They do not isolate the effect of rejecting a candidate on increased merit.
+
+\paragraph{How a Perzyna trajectory is built.}
+Under phase-shifted tension--torsion, take one window covering all 48 steps of the Perzyna history on M0. Figure~\ref{fig:perzyna-iterations} records actual local-stage trajectories from one replay run, not interpolations between converged solutions. The initial local trajectory is constitutively admissible but is not in global equilibrium. By sweep 8, the largest axial-force deviation from the converged LATIN trajectory is 1.32 kN; the largest deviation in the accumulated strain averaged over the notch region is 0.181 percentage points. At sweep 41 the merit is \(1.85\times10^{-7}\); the maximum force and notch-mean strain differences from the strict incremental Newton reference are \(3.13\times10^{-4}\) N and \(2.08\times10^{-10}\), respectively. The ability to inspect a full trial history before convergence does not provide an error bound on that history.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.98\linewidth]{figures/perzyna_w48_trajectory.pdf}
+\caption{Construction of the J2--Perzyna trajectory on the single 48-step window with AA(5). Axial reaction versus imposed axial displacement, and accumulated viscoplastic strain averaged over the notch Gauss points versus time. The sweep index counts evaluations of the whole window. The intermediate curves use the current local-stage stresses and states; only the final history is committed.}
+\label{fig:perzyna-iterations}
+\end{figure}
+
+\paragraph{Fixed stopping settings, varied window width.}
+On the phase-shifted traction--torsion path, \(W=1,8,48\) are compared on the same M0 grid at \(\mathrm{AA}(5)\), a fixed merit tolerance of \(2\times10^{-7}\), and an unchanged constitutive time step. No global elastic bypass was used. This is a fixed-setting experiment, not a search for the cheapest setting meeting an output budget. All variants pass the reference-based screen, but the realised errors can lie far below it. For example, the maximum GTN porosity error for \(W=1\) is \(2.39\times10^{-9}\), versus the \(5\times10^{-6}\) budget.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.98\linewidth]{figures/full_window_control.pdf}
+\caption{Same fixed-setting campaign for all four panels, with one warm observation per setting. The abscissa is categorical; lines join measured widths only. In (c), the solid lower portion is the measured local stage and the lighter upper portion is the rest of the solve. In (d), dashed lines are start RSS and solid lines are peak RSS. Active right-hand sides include rejected acceleration attempts and exclude auxiliary solves.}
+\label{fig:window-cost}
+\end{figure}
+
+\input{full_window_results.tex}
+
+GTN sweeps drop from 1598 to 118 between \(W=1\) and \(W=48\), but active right-hand sides increase from 1598 to 5664. Of the 165.16 s of extra wall time, 143.12 s (87\%) are measured in the local stage. The corresponding Perzyna increase is 16.28 s, of which 9.35 s (57\%) are local. These are differences between two single warm observations, not stable profiling fractions or a controlled estimate of a law effect alone. In GTN, the wall-time quotient per active right-hand side is 40.53 and 40.59 ms, respectively. It includes local replay and all other solve work; it is not the measured cost of a triangular solve.
+
+Start RSS was read immediately before calling the timed solver, after one full pass and resetting the process high-water mark. It can include cached runtime allocations left by that prior pass. In GTN, start/peak RSS changes from 649/681 MiB at \(W=1\) to 1727/1816 MiB at \(W=48\). Much of the resident-footprint difference already exists at the start of the warm solve. This measures a process footprint at fixed duration, not fresh allocation solely due to replay nor total RSS scaling with history length at fixed \(W\).
+
+\input{gtn_budget_results.tex}
+
+\paragraph{What is reproduced across campaigns.}
+At the common strict merit tolerance \(2\times10^{-7}\), the fixed-setting and tolerance-sweep campaigns give the same GTN sweep counts (1598 and 118) and active right-hand-side counts (1598 and 5664) for \(W=1\) and \(W=48\). The measured full-to-one-step time ratio is 3.55 in the fixed-setting campaign and 5.62 in the tolerance sweep; the corresponding fractions of the extra time measured in the local stage are 86.7\% and 87.6\%. The campaigns use different process histories and CPU affinities, with one warm observation per setting here. Their comparison supports the replay-cost interpretation, not a transferable speed ratio or a repeatability interval.
+
+
+\paragraph{Additional axial window controls.}
+
+On the three-dimensional axial benchmark we tested \(W=1,2,4,8\) with \(\mathrm{AA}(0)\) and \(\mathrm{AA}(5)\). All successful LATIN variants passed the checks against the axial reference. Figure~\ref{fig:ablation} shows the measured work counts for both factors; the comparisons in seconds use only the appropriate matched campaigns.
+
+The within-law warm axial W1--W8 comparisons show an increase in active right-hand sides despite fewer sweeps: 849 to 1505 for Perzyna and 1086 to 2013 for GTN. Time increased from 17.58 to 25.01 s and from 40.62 to 69.16 s, respectively, in the window-ablation campaigns. Resident memory in the same comparison went from 515 to 693 MiB and from 773 to 926 MiB, respectively; the measured process memory includes buffers and compiled runtime allocations. In GTN, W8 required only 328 sweeps versus 1086 for W1. A distinct displacement-only fixed point with elastic stiffness and Anderson reached its 500-iteration cap on a strict GTN increment (relative residual \(2.92\times10^{-9}\) for a \(2\times10^{-9}\) target). This is a comparator-specific failure at that setting, not a divergence result.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=.98\linewidth]{figures/window_ablation.pdf}
+\caption{Axial window ablation using reproducible counts from archived successful initial passes. Solid lines: active right-hand sides. Dashed lines: sweeps. Where the plotted lines coincide at W1, a sweep contains exactly one active time. Timing comparisons in the text use the appropriate matched campaigns instead.}
+\label{fig:ablation}
+\end{figure}
+
+\paragraph{Strengthening Newton.}
+In the GTN axial strengthening experiment, changing the local implementation from dense/cold to compact/warm reduced the cold-return iteration tally from \(18.13\) to \(7.82\) million at unchanged numerical factor count. Combining that change with cross-increment reuse lowered the count of numerical factors from 141 to 101. This demonstrates that one-sided acceleration can bias the comparison. A matched two-repeat comparison of the strengthened version versus W1 LATIN gave 32.12 s (30.56--33.68) against 31.49 s (30.84--32.13) for GTN: those ranges overlap, so the data do not establish a timing win. For Perzyna the corresponding matched two-repeat comparison was 30.78 s (27.10--34.46) versus 16.38 s (15.75--17.01).
+
+\paragraph{Cost at prescribed trajectory quality.} Table~\ref{tab:axquality} selects the fastest measured point satisfying all applicable metrics, not fitted minima. Tightening quality changes the Perzyna ranking: strengthened Newton is faster for the exploratory budget, while W1 LATIN is faster at the tighter two budgets in that campaign. The separate GTN W1 control does not show a uniform winner; comparing a short window to a long one, or a method to an earlier Newton version, would change that interpretation. Equal budgets also do not imply equal realised errors.
+
+\begin{table}[htbp]\centering
+\caption{Axial quality-budget timing (s). Ordered entries: exploratory, technical, tight. GTN W1 is from a distinct matched control: only its own row permits a direct Newton--W1 comparison. A superscript \(\dagger\) denotes one warm observation per chosen LATIN W1 point in the Perzyna sweep; the other displayed minima use two.}
+\label{tab:axquality}
+\begin{tabular}{llcc}\toprule
+Law & Campaign & Strengthened Newton & LATIN--AA(5)\\\midrule
+Perzyna & W1, main & 6.83 / 13.36 / 15.57 & \(8.00/10.30/10.30^\dagger\)\\
+Perzyna & W8, main & 6.83 / 13.36 / 15.57 & 9.10 / 9.10 / 13.10\\
+GTN & W6, main & 21.93 / 21.93 / 27.90 & 29.40 / 38.62 / 47.95\\
+GTN & W1, separate matched control & 19.91 / 21.63 / 29.22 & 15.83 / 23.78 / 26.73\\\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=.98\linewidth]{figures/trajectory_budget.pdf}
+\caption{Fastest measured point in each prescribed axial budget. Markers do not imply equal realised errors. Vertical bars show the observed minimum and maximum, not confidence intervals. The two panels report distinct matched campaigns.}
+\label{fig:budget}
+\end{figure}
+
+\subsection{Phase-shifted tension--torsion}
+All reported baseline methods passed the same tight trajectory screen at their selected stopping tolerances. This is an admissibility check, not a timing optimum. In GTN the largest force and torque errors among the compared LATIN variants were \(1.03\times10^{-3}\) N and \(7.37\times10^{-3}\) N\,mm, respectively; the largest field-porosity error was \(2.39\times10^{-9}\). In Perzyna the largest normalised cumulative dissipation error among LATIN variants was \(9.33\times10^{-10}\). Figure~\ref{fig:torsion} shows the imposed path and the reactions for the discrete reference, accompanied by the accepted warm comparisons in Table~\ref{tab:torsion}. There is only one warm pass per variant here; it does not estimate dispersion. Anderson was active in these LATIN tests, so this experiment does not identify a combined-loading Anderson-on/off effect.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=.98\linewidth]{figures/phase_shifted.pdf}
+\caption{Baseline combined path and discrete reference reactions. The imposed rotation leads the displacement maximum by one quarter of the cycle. This plot documents the applied history, not a comparison of material parameters across laws.}
+\label{fig:torsion}
+\end{figure}
+
+Figure~\ref{fig:response-loops} plots the mechanical responses against their corresponding boundary controls, with markers at three stored times. The control path returns to its starting point, whereas the reactions do not, reflecting the path-dependent constitutive state. Figure~\ref{fig:spatial-fields} shows the spatial fields at the same times.
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.98\linewidth]{figures/response_loops.pdf}
+\caption{Axial force versus axial displacement and torque versus prescribed rotation for the two laws. Converged Newton reference on M0 (1,152 HEXA8). A, B and C mark the stored times 1.2, 2.4 and 3.6 s on M0; the curves start at the zero-load virgin state.}
+\label{fig:response-loops}
+\end{figure}
+\input{field_figure.tex}
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.98\linewidth]{figures/same_grid_error.pdf}
+\caption{Signed trajectory differences for LATIN W1--AA(5) against converged Newton on the same M0 grid. Torque is normalised by the peak absolute reference torque, not by its instantaneous value at zero crossings. The notch-mean strain difference is absolute in strain units, not normalised by the reference strain. Axes use the displayed scales of \(10^{-8}\) and \(10^{-9}\), respectively.}
+\label{fig:trajectory-error}
+\end{figure}
+Figure~\ref{fig:trajectory-error} checks the reaction and a local observable throughout the cycle, at the same resolution. The histories remain within the prescribed budgets; the small realised errors should not be read as discretisation errors or as a bound for untested loadings.
+
+\begin{table}[htbp]\centering
+\caption{Baseline phase-shifted tension--torsion. One warm observation per variant, at the same trajectory screen within each law. RHS and rejects refer to LATIN active sweeps.}
+\label{tab:torsion}
+\begin{tabular}{llrrrr}\toprule
+Law & Solver & Time (s) & Sweeps & Active RHS & AA rejects\\\midrule
+Perzyna & Strengthened Newton & 15.93 & -- & -- & --\\
+ & LATIN W1 & 12.35 & 704 & 704 & 0\\
+ & LATIN W4 & 13.33 & 228 & 912 & 0\\
+ & LATIN W8 & 15.85 & 138 & 1104 & 0\\\midrule
+GTN & Strengthened Newton & 45.65 & -- & -- & --\\
+ & LATIN W1 & 65.32 & 1598 & 1598 & 56\\
+ & LATIN W4 & 96.13 & 655 & 2620 & 23\\
+ & LATIN W8 & 113.20 & 399 & 3192 & 7\\\bottomrule
+\end{tabular}
+\end{table}
+
+At W1 the Perzyna advantage over strengthened Newton remains visible even without grouping. At W8 it nearly vanishes. For GTN the single warm observations in Table~\ref{tab:torsion} favour strengthened Newton over W1 (45.65 versus 65.32 s). The later repeated M0 comparison on a different infrastructure instead favours W1 (65.0 versus 57.1 s, Newton versus LATIN; Table~\ref{tab:uniform-refinement}). The campaigns differ in their timing protocol and environment, so this reversal cannot be assigned to any one cause. The most pronounced reduction in sweep count, 1598 to 399, accompanies a near doubling in active RHS, from 1598 to 3192. The rejected extrapolation count is lower for W8, so it cannot by itself explain the increased cost.
+
+\input{safeguard_results.tex}
+
+\subsection{Wall times under spatial refinement}
+The same 48 load pairs and constitutive models are used on all three grids. On the same logical CPU of one Intel Core Ultra 7 258V host, running the Debian 13 container under WSL2, we measured three sequential, alternating-order warm pairs per grid and material. LATIN W1--AA(5) was faster in all 18 measured pairs. The observed GTN median wall times (Newton versus LATIN) were 65.0 versus 57.1 s on M0, 194.7 versus 142.0 s on M1, and 400.3 versus 208.9 s on M2. The paired median time ratios are 1.14, 1.40, 1.92 on M0 through M2. Figure~\ref{fig:mesh-ranking} gives the observed dispersion and the Perzyna comparisons. On GTN M2 the median numerical LU time is 291.13 s in Newton and 3.28 s in LATIN, while the constitutive stage takes 70.93 and 132.98 s, respectively. The LU saving outweighs the extra local work in this run protocol. The earlier, unreplicated GTN M0 pilot on another infrastructure favoured Newton; that ordering was not reproduced in this matched campaign. The stopping settings were fixed separately for each solver (Newton residual \(2\times10^{-9}\), LATIN merit \(2\times10^{-7}\)); both trajectories agree well within the common budgets, but the runs were not tuned to minimise time at matched prescribed accuracy. The three pairs per configuration quantify dispersion on this host, not variability across machines. A direct cost-at-prescribed-accuracy comparison on GTN M2 would require sweeping both stopping tolerances and selecting, for each solver, the fastest tested setting meeting the same four thresholds against a tightly converged same-grid reference. Appendix~\ref{sec:refinement} gives the protocol and ranges. These data do not establish a transferable crossover size or mesh-objective localisation.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=\linewidth]{figures/mesh_size_timing_ratio.pdf}
+\caption{Warm wall times (left, logarithmic scale) and paired Newton/LATIN ratios (right) under phase-shifted tension--torsion. Each point summarises three pairs on the same logical CPU; bars span the observed minimum and maximum. The dotted horizontal line marks a ratio of one; above it LATIN is faster. Ratios are formed within each pair before summarising. Slight horizontal offsets separate symbols at the same mesh size. The two solvers use their respective fixed stopping settings; this is not a minimum-cost comparison at prescribed trajectory accuracy.}
+\label{fig:mesh-ranking}
+\end{figure}
+
+\subsection{Work balance and range of interpretation}
+We interpret solver timings by the accounting model
+\begin{equation}
+ T=T_{\rm local}+T_{\rm assembly}+T_{\rm symbolic}+T_{\rm numeric}
+ +T_{\rm triangular}+T_{\rm AA}+T_{\rm other}.
+ \label{eq:accounting}
+\end{equation}
+Here \(T_{\rm local}\) comprises constitutive prediction, filtering and integration (including retries or replay), \(T_{\rm assembly}\) forms the global operators and residual contributions, and \(T_{\rm symbolic}\) covers sparse symbolic analysis. \(T_{\rm numeric}\) is the numerical sparse factorisation time and \(T_{\rm triangular}\) is application of those factors to the right-hand sides (including the solver's permutations and scaling). \(T_{\rm AA}\) covers Anderson history and least-squares operations; \(T_{\rm other}\) covers the remaining solve-stage work, including convergence checks and state bookkeeping. The equation is a conceptual disjoint decomposition. The measured PETSc events in Appendix~\ref{sec:refinement} are not a complete disjoint breakdown of wall time; mesh setup, output and cold compilation are not attributed to the warm solve.
+
+The ranking is determined by the global work saved relative to the additional local replay, extra right-hand sides and acceleration. The full-window GTN measurement offers a direct example of local cost dominating despite reuse of the global operator. The present comparison makes no claim of a transferable crossover threshold.
+
+The relevant trade-off is not simply incremental versus non-incremental. The accelerated mixed fixed point with a reused global operator can already change the balance of work with \(W=1\). Multi-step windows reduce the number of convergence cycles but make each cycle more expensive. A cheaper constitutive return and a larger numerical-factorisation fraction can favour LATIN; a nonlinear porous return and strong comparator can erase that advantage. Counting only sweeps or only factorizations would hide the measured trade-off. In particular, the observation that Anderson is valuable on tested axial cases does not establish a general efficiency gain from grouping time steps.
+
+At finite stopping tolerances, a tight agreement in force need not imply tight agreement in state or dissipation. This motivates all-time, local as well as macroscopic observables and a discrete reference. A full history at intermediate accuracy remains a useful capability of LATIN, distinct from a measured speed advantage at prescribed trajectory quality. The early-stopping and constitutive-relation-error literature \citep{Nachar2020,LadevezeMoesDouchin1999,Marchand2019} provides context, but no guarantee for softening GTN is inferred here. Since the constitutive update is causal, if an early window is corrected later its downstream state must be revalidated.
+
+Our comparisons do not isolate non-proportionality from grip condition or amplitude, and are not a demonstration of mesh-objective GTN localisation. A proportional tension--torsion control using the same grips, amplitudes and time grid would isolate the role of phase. A step-size study and repeat timings at matched trajectory budgets are distinct from verifying both algorithms on one grid. The reported CPU runs do not establish MPI or GPU scaling. Longer windows may behave differently for constitutive models, reuse opportunities or solution strategies outside the cases tested.
+
+\section{Conclusions}
+\label{sec:conclusion}
+On the axial three-dimensional GTN case at \(W=1\), Anderson reduced the count from 5914 to 1086 sweeps. On phase-shifted tension--torsion, the controlled comparison at fixed Anderson depth gives a different result: moving from \(W=1\) to the full 48-step window reduces the count from 1598 to 118 but raises active right-hand sides, constitutive replay time and resident memory on GTN. At the tight trajectory budget, the fastest tested configurations satisfying all four limits took 34.3 s at \(W=1\) and 191.9 s at \(W=48\), both at a merit tolerance of \(2\times10^{-4}\) (Table~\ref{tab:gtn-m0-sweep}). This ranking applies to the measured settings, not to an optimally tuned solver. At the common strict tolerance, the two timing protocols give the same work counts and attribute about 87\% of the added time to local replay despite different elapsed-time ratios. Windowing bounds the active iterative history; it does not imply constant total process memory when all accepted output is retained.
+
+Comparisons with strengthened Newton depend on the constitutive update, spatial discretisation and trajectory accuracy requested. In the fixed-setting refinement campaign, the cost of numerical factorisation explains why one-step LATIN can be faster despite more expensive local integration. The GTN M0 ranking differs between campaigns, so the timings should not be read as a general speed advantage at prescribed accuracy. The results support measuring work per sweep and checking full trajectories, not a general speed advantage of either method.
+
+\paragraph{Perspective: goal-oriented control.}
+A discrete adjoint could allocate sweeps by their expected influence on a quantity of interest, such as a reaction at a specified time or accumulated dissipation, rather than by a uniform merit threshold. For the entire causal discrete state history \(U\), let \(R(U)=0\) collect equilibrium and material updates. Linearising at an approximate trajectory \(\tilde U\), one solves \(R'(\tilde U)^T\lambda=J'(\tilde U)^T\) for a differentiable output \(J\); then \(J(U)-J(\tilde U)\simeq-\lambda^TR(\tilde U)\) with residual defined as left minus right. The adjoint travels backwards across window boundaries and accounts for sensitivity to the transmitted internal state. Window contributions can guide targeted replay, followed by checks of the updated downstream history. JAX can provide constitutive transpose-Jacobian products without differentiating the solver iterations. This is a signed first-order estimate, not the upper-bound construction of \citet{Ladeveze2006}. Its effectivity and sensitivity to cancellation must be tested against more converged trajectories, particularly near the GTN coalescence kink or when softening changes the active branch.
+
+\section*{Data, code and declarations}
+The companion review bundle includes the solver and mesh sources, the frozen inputs, the pinned Python dependencies, and the raw timing records for Figure~\ref{fig:mesh-ranking} and Table~\ref{tab:uniform-refinement}. From its root, \texttt{bash reproduire.sh figure15} rebuilds Figure~\ref{fig:mesh-ranking} and the timing summaries from the supplied records without solving; \texttt{bash reproduire.sh benchmark} reruns the six-case campaign. The earlier window studies and the two independent \texttt{code\_aster}/MFront verifications have separate reproduction material. This is a review bundle, not a public software release. Software licence, public repository and persistent release identifier remain to be confirmed.
+
+Funding and conflict-of-interest declarations remain to be confirmed.
+
+\appendix
+\section{Material parameters}
+\label{app:params}
+Both laws use \(E=210\) GPa, \(\nu=0.30\), \(Y_0=250\) MPa. Perzyna uses \(H=15\) GPa, \(\sigma_0=100\) MPa, \(\dot p_0=0.02\,{\rm s}^{-1}\), \(m=2\). GTN uses \(H=3\) GPa, \(q_1=1.5\), \(q_2=1\), \(q_3=2.25\), \(f_0=0.018\), \(f_c=0.05\), \(f_f=0.18\), \(f_N=0.035\), \(e_N=0.045\), and \(s_N=0.017\). The tests do not reach \(f_f\).
+
+\section{Uniform spatial-refinement campaign}
+\label{sec:refinement}
+\input{refinement_uniform.tex}
+
+\bibliographystyle{plainnat}
+\bibliography{LATIN_references}
+\end{document}

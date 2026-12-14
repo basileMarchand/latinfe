@@ -1,0 +1,22 @@
+\paragraph{Best tested settings at joint trajectory-error budgets.}
+We swept the merit tolerance for GTN on the same M0 tension--torsion path, now comparing \(W=1\) and \(W=48\) at fixed \(\mathrm{AA}(5)\). All candidates are checked against the same Newton history. Force and torque are normalised by their respective reference peak, whereas mean notch strain and full-field porosity use absolute errors. A candidate is eligible for a budget only when it meets all four requirements simultaneously. Figure~\ref{fig:gtn-m0-sweep} shows the measured wall time against the worst error-to-budget ratio for the tight screen. Table~\ref{tab:gtn-m0-sweep} selects the fastest observed admissible setting, not a continuous optimum.
+Only successful post-warm-up runs with zero logged new XLA compilations enter the timing comparison. The solver state and numerical factors are reset between runs; the compiled material kernels are reused. The width order alternates across tolerance pairs, on one logical CPU. Initial and any new-compilation runs remain in the data but are not pooled with the timed points. Timing dispersion is not inferred from a single observation per included setting.
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.73\linewidth]{figures/gtn_m0_budget.pdf}
+\caption{Measured GTN M0 solve time versus the largest ratio of error to the tight budget over force, torque, notch strain and porosity. Points at or below ratio one meet all budgets. Labels give the merit tolerances tested. The selection uses measured points only.}
+\label{fig:gtn-m0-sweep}\end{figure}
+\begin{table}[!htbp]\centering
+\caption{Fastest measured successful, compilation-free GTN M0 setting meeting each prescribed trajectory screen. No interpolation or extrapolation. A dash means no eligible passing run was measured.}
+\label{tab:gtn-m0-sweep}
+\begin{tabular}{lrrrr}\toprule
+& \multicolumn{2}{c}{\(W=1\)} & \multicolumn{2}{c}{\(W=48\)}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Budget & Merit tolerance & Time (s) & Merit tolerance & Time (s)\\\midrule
+Exploratory & \(2\times10^{-3}\) & 24.77 & \(2\times10^{-2}\) & 133.33\\
+Technical & \(2\times10^{-3}\) & 24.77 & \(2\times10^{-3}\) & 161.06\\
+Tight & \(2\times10^{-4}\) & 34.31 & \(2\times10^{-4}\) & 191.90\\
+\bottomrule\end{tabular}\end{table}
+
+For the tight screen, the best observed time is 34.31 s at \(W=1\) and 191.90 s at \(W=48\).
+At the common tolerance \(2\times10^{-4}\), where both widths pass the tight screen, the local stage takes 24.62 and 164.71 s for \(W=1\) and \(W=48\). The windowwise elastic filter removes 2.73 million point--step candidates at \(W=1\) and 0 million at \(W=48\), leaving 6.16 and 35.83 million before packing and padding. A point is excluded only if its entire tentative window passes the frozen-state elastic test; no excluded history does not mean every increment is plastic. This is separate from the disabled global elastic bypass.
+This supplements the fixed-setting control; it does not identify a universal ranking or rule out a better setting between the sampled values.

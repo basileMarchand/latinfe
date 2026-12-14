@@ -1,0 +1,14 @@
+\begin{table}[!htbp]\centering
+\caption{Fixed stopping settings on the 48-increment M0 path at \(\mathrm{AA}(5)\). Local time is an instrumented subset of total solve time. The total per active RHS is a descriptive wall-time quotient, not a linear solve timing. Warm RSS is given just before the solve and at its peak. Each setting has one warm observation.}
+\label{tab:unsplit}
+\begin{tabular}{lrrrrrrr}\toprule
+Law & \(W\) & Sweeps & RHS & Total (s) & Local (s) & ms/RHS & RSS start/peak (MiB)\\\midrule
+J2--Perzyna & 1 & 704 & 704 & 12.69 & 6.24 & 18.03 & 491/510\\
+ & 8 & 138 & 1104 & 16.16 & 9.07 & 14.64 & 646/667\\
+ & 48 & 41 & 1968 & 28.97 & 15.58 & 14.72 & 1480/1589\\
+\midrule
+GTN & 1 & 1598 & 1598 & 64.77 & 50.90 & 40.53 & 649/681\\
+ & 8 & 399 & 3192 & 119.83 & 99.77 & 37.54 & 793/807\\
+ & 48 & 118 & 5664 & 229.92 & 194.03 & 40.59 & 1727/1816\\
+\bottomrule\end{tabular}
+\end{table}

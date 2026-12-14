@@ -1,0 +1,33 @@
+@DSL Implicit;
+@Behaviour BenchmarkPerzyna;
+@ModellingHypothesis Tridimensional;
+@Algorithm NewtonRaphson;
+@Theta 1;
+@Epsilon 1.e-13;
+@MaximumNumberOfIterations 50;
+@Brick StandardElasticity;
+@ElasticMaterialProperties {210000., 0.3};
+@MaterialProperty stress Y0;
+Y0.setEntryName("InitialYieldStress");
+@MaterialProperty stress H;
+H.setEntryName("HardeningModulus");
+@StateVariable strain p;
+p.setGlossaryName("EquivalentViscoplasticStrain");
+
+@Integrator{
+  constexpr real rate = 0.02;
+  constexpr real sref = 100.0;
+  const auto q = sigmaeq(sig);
+  const auto overstress = q - Y0 - H*(p+dp);
+  if (overstress > 0) {
+    const auto n = 1.5*deviator(sig)/q;
+    const auto v = overstress/sref;
+    const auto dvdq = 2*dt*rate*v/sref;
+    feel += dp*n;
+    fp -= dt*rate*v*v;
+    dfeel_ddeel += (2*mu*dp/q)*(Stensor4::M()-(n^n));
+    dfeel_ddp = n;
+    dfp_ddeel = -2*mu*dvdq*n;
+    dfp_ddp += dvdq*H;
+  }
+}

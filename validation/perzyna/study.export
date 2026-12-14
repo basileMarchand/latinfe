@@ -1,0 +1,11 @@
+P actions make_etude
+P mpi_nbcpu 1
+P ncpus 1
+P time_limit 3600
+P memory_limit 2048
+F comm run.comm D 1
+F mail coupon.mail D 20
+F libr path.json D 21
+F libr src/libBehaviour.so D 22
+F mess aster.mess R 6
+F libr aster_fields.npz R 80

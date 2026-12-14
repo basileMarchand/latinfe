@@ -1,0 +1,5 @@
+.git
+out/
+.venv/
+runtime/
+**/__pycache__/

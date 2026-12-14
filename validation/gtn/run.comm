@@ -1,0 +1,68 @@
+import json
+from pathlib import Path
+import numpy as np
+from code_aster.Commands import *
+from code_aster.Cata.Syntax import _F
+
+DEBUT(ERREUR=_F(ERREUR_F='EXCEPTION'))
+path=json.loads(Path('fort.21').read_text())
+mesh=LIRE_MAILLAGE(FORMAT='ASTER',UNITE=20)
+mo=AFFE_MODELE(MAILLAGE=mesh,AFFE=_F(TOUT='OUI',PHENOMENE='MECANIQUE',MODELISATION='3D'))
+behavior=CREA_LIB_MFRONT(NOM_COMPOR="BenchmarkGTN",UNITE_LIBRAIRIE=22)
+mat=DEFI_MATERIAU(MFRONT=_F(LISTE_COEF=(250.,3000.)))
+mater=AFFE_MATERIAU(MAILLAGE=mesh,AFFE=_F(TOUT='OUI',MATER=mat))
+def links(side, imposed):
+    return tuple(_F(GROUP_NO=tuple(n for _ in terms),DDL=tuple(t[0] for t in terms),
+                    COEF_MULT=tuple(t[1] for t in terms),COEF_IMPO=r if imposed else 0.)
+                 for n,terms,r in path[side])
+fix=AFFE_CHAR_MECA(MODELE=mo,DDL_IMPO=(_F(GROUP_NO='LEFT',DX=0.),
+    _F(GROUP_NO='AXIS',DY=0.,DZ=0.)), LIAISON_DDL=links('left',False))
+one=AFFE_CHAR_MECA(MODELE=mo,DDL_IMPO=_F(GROUP_NO='RIGHT',DX=1.))
+twist=AFFE_CHAR_MECA(MODELE=mo,LIAISON_DDL=links('right',True))
+load=DEFI_FONCTION(NOM_PARA='INST',ABSCISSE=path['t'],ORDONNEE=path['u'])
+rot=DEFI_FONCTION(NOM_PARA='INST',ABSCISSE=path['t'],ORDONNEE=path['a'])
+time=DEFI_LIST_REEL(VALE=path['t'])
+res=STAT_NON_LINE(MODELE=mo,CHAM_MATER=mater,
+    EXCIT=(_F(CHARGE=fix),_F(CHARGE=one,FONC_MULT=load),_F(CHARGE=twist,FONC_MULT=rot)),
+    COMPORTEMENT=_F(RELATION='MFRONT',COMPOR_MFRONT=behavior,DEFORMATION='PETIT'),
+    INCREMENT=_F(LIST_INST=time), NEWTON=_F(MATRICE='TANGENTE',REAC_ITER=1),
+    RECH_LINEAIRE=_F(METHODE='CORDE',ITER_LINE_MAXI=8,RHO_MIN=0.005,RHO_MAX=1.,RHO_EXCL=0.004),
+    CONVERGENCE=_F(RESI_GLOB_RELA=3.e-11,ITER_GLOB_MAXI=65),
+    SOLVEUR=_F(METHODE='MUMPS',TYPE_RESOL='NONSYM'))
+res=CALC_CHAMP(reuse=res, RESULTAT=res, FORCE='FORC_NODA')
+quad=CALC_CHAM_ELEM(MODELE=mo,OPTION='COOR_ELGA')
+def flatten(f,cmps):
+    sf=f.toSimpleFieldOnCells()
+    vals,(cells,comp,ip,isub)=sf.getValuesWithDescription(cmps)
+    c=np.asarray(cells)
+    j=np.asarray(ip)
+    j-=j.min()
+    v=np.full((mesh.getNumberOfCells(),8,len(cmps)),np.nan)
+    comp=np.asarray(comp)
+    vals=np.asarray(vals)
+    for k,n in enumerate(cmps):
+        ids=comp==n
+        v[c[ids],j[ids],k]=vals[ids]
+    assert np.isfinite(v).all(), (cmps,len(vals),v.shape, j[:10],np.unique(comp))
+    return v
+gauss=flatten(quad,['X','Y','Z','W'])
+data=[]; force=[]; torque=[]; times=[]
+xyz=np.asarray(mesh.getCoordinates().getValues()).reshape(-1,3)
+for k in res.getIndexes():
+    ti=res.getTime(k)
+    if ti==0: continue
+    n=res.getField('FORC_NODA',k).toSimpleFieldOnNodes()
+    ns,_=n.getValuesWithDescription(['DX'],['RIGHT'])
+    fy,(iy,_) = n.getValuesWithDescription(['DY'],['RIGHT'])
+    fz,(iz,_) = n.getValuesWithDescription(['DZ'],['RIGHT'])
+    tq=np.asarray(fz)@xyz[np.asarray(iz),1]-np.asarray(fy)@xyz[np.asarray(iy),2]
+    p,porinc=np.moveaxis(flatten(res.getField('VARI_ELGA',k),['V7','V8']),-1,0)
+    sig=flatten(res.getField('SIEF_ELGA',k),['SIXX','SIYY','SIZZ','SIXY','SIXZ','SIYZ'])
+    sh=sig[:,:,:3].mean(axis=-1)
+    q=np.sqrt(1.5*(np.sum((sig[:,:,:3]-sh[:,:,None])**2,axis=-1)+2*np.sum(sig[:,:,3:]**2,axis=-1)))
+    data.append(np.stack([p,q,0.018+porinc],axis=-1))
+    force.append(sum(ns));torque.append(tq);times.append(ti)
+assert len(times)==len(path['t'])-1
+with open('fort.80','wb') as out:
+    np.savez_compressed(out,fields=np.array(data),force_N=force,torque_Nmm=torque,time_s=times,gauss=gauss)
+FIN()

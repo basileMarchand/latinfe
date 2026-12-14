@@ -1,0 +1,50 @@
+name: M0 cross-validation
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: m0-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    name: ${{ matrix.law }} · LATIN / Newton / code_aster
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        law: [perzyna, gtn]
+    env:
+      LAW: ${{ matrix.law }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build Python / JAX / PETSc-MUMPS image
+        run: docker build --platform linux/amd64 -t latinfe-ci -f ci/Dockerfile .
+      - name: Run fresh Newton and LATIN M0
+        run: |
+          mkdir -p "out/$LAW/latin"
+          docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" -v "$PWD:/work" latinfe-ci ci/run_m0.py "$LAW" "out/$LAW/latin" 2>&1 | tee "out/$LAW/latin.log"
+        shell: bash
+      - name: Replay code_aster / MFront in the Simvia Docker image
+        run: bash ci/validate_aster.sh "$LAW" "out/$LAW"
+      - name: Attach logs and numerical checks
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: m0-${{ matrix.law }}-validation
+          path: |
+            out/${{ matrix.law }}/latin.log
+            out/${{ matrix.law }}/latin/run.json
+            out/${{ matrix.law }}/latin/*_history.csv
+            out/${{ matrix.law }}/code_aster/*.log
+            out/${{ matrix.law }}/code_aster/aster.mess
+            out/${{ matrix.law }}/code_aster/comparison*.json
+            out/${{ matrix.law }}/code_aster/comparison_history.csv
+          if-no-files-found: warn
+          retention-days: 7

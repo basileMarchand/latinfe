@@ -1,0 +1,57 @@
+@DSL Implicit;
+@Behaviour BenchmarkGTN;
+@ModellingHypothesis Tridimensional;
+@Algorithm NewtonRaphson_NumericalJacobian;
+@Theta 1;
+@IsTangentOperatorSymmetric false;
+@Epsilon 2.e-13;
+@PerturbationValueForNumericalJacobianComputation 1.e-8;
+@MaximumNumberOfIterations 50;
+@Brick StandardElasticity;
+@ElasticMaterialProperties {210000., 0.3};
+@MaterialProperty stress Y0;
+Y0.setEntryName("InitialYieldStress");
+@MaterialProperty stress H;
+H.setEntryName("HardeningModulus");
+@StateVariable strain pm;
+pm.setEntryName("MatrixPlasticStrain");
+@StateVariable real porinc;
+porinc.setEntryName("PorosityIncrementFromInitial");
+@IntegrationVariable real gam;
+
+@Predictor{deel=deto;}
+@Integrator{
+  constexpr real q1=1.5, q2=1., q3=2.25;
+  const real y0=Y0, hard=H;
+  constexpr real f0=0.018, fc=0.05, ff=0.18, fn=0.035, en=0.045, sn=0.017;
+  const auto fs = [&](const real f) -> real {
+    return f <= fc ? f : fc+(1/q1-fc)*(f-fc)/(ff-fc);
+  };
+  const auto cdf = [&](const real p) -> real {
+    return 0.5*std::erfc((en-p)/(std::sqrt(real(2))*sn));
+  };
+  const auto phi = [&](const auto& s, const real y, const real fe) -> real {
+    const auto v = deviator(s);
+    const real b = std::clamp(real(0.5*q2*trace(s)/y),real(-30),real(30));
+    return 1.5*(v|v)/(y*y)+2*q1*fe*std::cosh(b)-1-q3*fe*fe;
+  };
+  const auto I = StrainStensor::Id();
+  // Trial stress from the immutable state at entry, independent of the current corrector.
+  const StrainStensor se = eel + deto;
+  const StressStensor strial = 2*mu*se+lambda*trace(se)*I;
+  const real oldf = f0+porinc;
+  const auto oldy = 1+hard/y0*pm;
+  const auto trnorm = strial/y0;
+  if (phi(trnorm,oldy,fs(oldf)) > 2.e-10) {
+    const auto s = sig/y0;
+    const auto y = std::max(real(0.1),real(1+hard/y0*(pm+dpm)));
+    const auto f = std::clamp(real(oldf+dporinc),real(1.e-10),real(0.95));
+    const auto fe = fs(f);
+    const real b = std::clamp(real(0.5*q2*trace(s)/y),real(-30),real(30));
+    const StrainStensor direction = 3*deviator(s)/(y*y)+q1*q2*fe*std::sinh(b)/y*I;
+    feel += dgam*direction;
+    fpm -= dgam*(s|direction)/((1-f)*y);
+    fporinc -= (1-f)*dgam*trace(direction)+fn*(cdf(pm+dpm)-cdf(pm));
+    fgam = phi(s,y,fe);
+  }
+}
